@@ -13,6 +13,8 @@ from bfmplot.sequences import bochenska2 as colors
 
 from matplotlib.ticker import PercentFormatter
 
+from bfmplot.tools import align_legend_right
+
 
 def new_approx(R0, s0, n_r_samples=10001):
     Omega = 1-1/R0**2
@@ -140,7 +142,7 @@ def sigmoid_approx(t, R0, s0):
     B = np.sqrt((R0*s0-1)**2+2*s0*(1-s0)*R0**2)
     return fac * (A + B*np.tanh(0.5*B*t - np.arctanh(A/B)))
 
-def model_exact(t, R0, s0, return_whole_result=False):
+def model_exact_integrated(t, R0, s0, return_whole_result=False):
     model = epk.SIRModel(R0, recovery_rate=1)\
                .set_initial_conditions({'S':s0, 'I': 1-s0})
     res = model.integrate(t)
@@ -149,14 +151,36 @@ def model_exact(t, R0, s0, return_whole_result=False):
     else:
         return res['R']
 
+def model_exact(R0, s0=1):
+    if R0 <= 1:
+        return 0
+    func = lambda r: r + np.log((1-r)/s0) / R0
+    fprime = lambda r: 1 - 1/R0 * 1/(1-r)
+    x0 = 1-1/R0**2
+    try:
+        res = newton(func,x0=x0,maxiter=200)
+    except RuntimeError as e:
+        res = newton(func,x0=0.999,maxiter=200)
+    return res
+
+
 def model_integrate_until_inflection(t0, R0, s0):
     model = epk.SIRModel(R0, recovery_rate=1)\
                .set_initial_conditions({'S':s0, 'I': 1-s0})
-    t, res = model.integrate_until(t0, stop_condition=lambda t, y: 1/R0 - y[0])
+    t, res = model.integrate_until(t0, stop_condition=lambda t, y: R0*y[0]*y[1]-y[1])
     return t
 
+def model_find_inflection_point(t0,R0,s0):
+    model = epk.SIRModel(R0, recovery_rate=1)\
+               .set_initial_conditions({'S':s0, 'I': 1-s0})
+    tmax = -2*np.log(1-s0) / (R0-1)
+    t = np.linspace(0,tmax,1001)
+    res = model.integrate(t)
+
+    return t[np.argmax(res['I'])]
+
 def analyze(t, R0, s0):
-    exact = model_exact(t, R0, s0)
+    exact = model_exact_integrated(t, R0, s0)
     new = new_approx(t, R0, s0)
     sigmoid = sigmoid_approx(t, R0, s0)
     return {'exact': exact, 'sigmoid': sigmoid,'new':new}
@@ -180,47 +204,66 @@ def model_final(R0s, s0=1-1e-7):
         exact.append(_exact)
     return np.array(exact)
 
-def plot_final(s0=0.9999999):
-    R0s = np.linspace(1.001, 3,101)
+def plot_final(s0=1):
+    R0s = np.linspace(1.001, 3,301)
     exact = []
     for R0 in R0s:
-        _exact = model_exact([0,1e9], R0, s0)[-1]
+        _exact = model_exact(R0)
         exact.append(_exact)
     new = new_final(R0s)
+    m1 = 1-1/(2*R0s-1)
     sig = sigmoid_final(R0s)
     new2 = complicated_new_final(R0s)
 
+    sig_ls = '-.'
+
+
     fig, ax = pl.subplots(1,1,figsize=(4.5,3.5))
-    pl.plot(R0s, exact, lw=4, c='k', alpha=0.3, label='SIR-type models')
-    handle_new, = pl.plot(R0s, new, label=r'1-1/R$_0^2$')
-    handle_sig, = pl.plot(R0s, sig, '-.', label='2(1-1/R$_0$)/R$_0$')
-    handle_new2, = pl.plot(R0s, new2, '--',label='Ω2')
-    pl.legend(loc=[0.03,0.66])
+    pl.plot(R0s[::8], exact[::8], lw=1.5, c='#333333', ls='none',marker='.',ms=5,alpha=1, label='SIR-type models, exact',mfc='w',mec='k')
+    handle_sig, = pl.plot(R0s, sig, '-', label='KM, 2(1-1/R$_0$)/R$_0$',color=colors[1],lw=1.3)
+    handle_m1, = pl.plot(R0s, m1, '-',label=r'Ω1, 1-1/(2R$_0$-1)',color=colors[4],lw=1.3)
+    handle_new, = pl.plot(R0s, new, '-', label=r'Ω2, 1-1/R$_0^2$',color=colors[0],lw=1.3)
+    handle_new2, = pl.plot(R0s, new2, '-',label='Ω4',color=colors[2],lw=1.3)
+    pl.legend(loc=[0.01,0.6])
     pl.ylabel(r'outbreak size Ω')
     pl.xlabel('basic reproduction number R$_0$')
+    pl.text(3.02,sig[-1],'KM',fontdict={'color':handle_sig.get_color()},ha='left',va='center')
+    pl.text(3.02,m1[-1],'Ω1',fontdict={'color':handle_m1.get_color()},ha='left',va='center')
+    pl.text(3.02,new[-1],'Ω2',fontdict={'color':handle_new.get_color()},ha='left',va='top')
+    pl.text(3.02,new2[-1],'Ω4',fontdict={'color':handle_new2.get_color()},ha='left',va='center')
     ax.set_xticks([1,1.5,2,2.5,3])
 
-    ia = ax.inset_axes([0.25,0.12, 0.4,0.3])
+    ia = ax.inset_axes([0.25,0.12, 0.4,0.26])
     ia.plot([1,3],[0.00,0.06],':',lw=1,c='k')
     ia.plot([1,3],[0.00,0.02],':',lw=1,c='k')
-    ia.plot(R0s[1:], 1-new[1:]/exact[1:], color=handle_new.get_color())
+    ia.plot(R0s[1:], 1-new[1:]/exact[1:], lw=1.3,color=handle_new.get_color())
 
     ndx = np.argmax(1-new[1:]/exact[1:])
-    print("new max:", R0s[ndx+1])
+    print("m=2 max:", R0s[ndx+1])
     print(1-new[ndx+1]/exact[ndx+1])
 
     ndx = np.argmax(1-new2[1:]/exact[1:])
-    print("new2 max:", R0s[ndx+1])
+    print("m=4 max:", R0s[ndx+1])
     print(1-new2[ndx+1]/exact[ndx+1])
 
-    ia.plot(R0s[1:], 1-sig[1:]/exact[1:], '-.', color=handle_sig.get_color())
-    ia.plot(R0s[1:], 1-new2[1:]/exact[1:],':',lw=2,color=handle_new2.get_color())
+    ndx = np.argmax(1-m1[1:]/exact[1:])
+    print("m=1 max:", R0s[ndx+1])
+    print(1-m1[ndx+1]/exact[ndx+1])
+
+    ia.plot(R0s[1:], 1-sig[1:]/exact[1:], '-', lw=1.3,color=handle_sig.get_color())
+    ia.plot(R0s[1:], 1-new2[1:]/exact[1:],'-',lw=1.3,color=handle_new2.get_color())
+    ia.plot(R0s[1:], 1-m1[1:]/exact[1:],'-',lw=1.3,color=handle_m1.get_color())
     #ia.plot([2.25,3.0],[0.06,0.06],':',lw=1,c='k')
+
+    ia.text(0.11,1,'KM',fontdict={'color':handle_sig.get_color()},ha='left',va='top',transform=ia.transAxes)
+    ia.text(2.92,0.15,'Ω1',fontdict={'color':handle_m1.get_color()},ha='right',va='bottom')
+    ia.text(2.92,0.06,'Ω2',fontdict={'color':handle_new.get_color()},ha='right',va='bottom')
+    ia.text(2.92,0.02,'Ω4',fontdict={'color':handle_new2.get_color()},ha='right',va='bottom')
 
     ia.set_ylabel('rel. err.',loc='top')
     ia.set_yscale('log')
 
-    ia.set_yticks([0.01,0.02,0.06,0.53])
+    ia.set_yticks([0.02,0.06,0.2,0.53])
     ia.set_ylim([0.01,0.53])
     ia.yaxis.set_major_formatter(PercentFormatter(xmax=1,decimals=0))
     ia.yaxis.set_label_position("right")
@@ -261,33 +304,48 @@ def find_true_time_of_inflection_approx(R0, s0=1-1e7):
 def find_time_of_inflection_exact(R0, s0=1-1e7):
     return model_integrate_until_inflection(0, R0, s0)[-1]
 
-def find_time_of_inflection_old(R0, s0=1-1e-7):
+def find_time_of_inflection_exact(R0,s0=1-1e7):
+    return model_find_inflection_point(0,R0,s0)
+
+def find_time_of_inflection_KM(R0, s0=1-1e-7):
     A = R0*s0 - 1
     B = np.sqrt((R0*s0-1)**2+2*s0*(1-s0)*R0**2)
+    #print(A, B, np.arctanh(A/B))
     t = (2*np.arctanh(A/B)/B)
     return t
 
-def plot_epidemic(R0, s0=1-1e-4, axs=None):
+def plot_epidemic(R0, s0=1-1e-4, axs=None,plot_final_size_guides=False):
 
     tnew, new = new_approx(R0, s0)
 
     t = np.linspace(tnew[0],tnew[-1],10001)
-    exact = model_exact(t, R0, s0)
+    exact = model_exact_integrated(t, R0, s0)
     sigmoid = sigmoid_approx(t, R0, s0)
     tworse, worse = new_worse_approx(R0, s0)
 
     if axs is None:
         fig, axs = pl.subplots(1,2)
 
-    axs[0].plot(t, exact, lw=3, c='k', alpha=0.3, label='exact')
-    axs[0].plot(tnew, new, label='new ')
-    axs[0].plot(t, sigmoid, '-.', label='old')
+    if plot_final_size_guides:
+        axs[0].plot(t[[0,-1]], 2*[exact[-1]], ':',lw=1,c='#999999')
+        axs[0].plot(t[[0,-1]], 2*[new[-1]], ':',lw=1,c=colors[0])
+        axs[0].plot(t[[0,-1]], 2*[sigmoid[-1]], ':',lw=1,c=colors[1])
+        axs[0].text(t[0],exact[-1],' exact',va='bottom',ha='left')
+        axs[0].text(t[0],new[-1]*0.98,' 1-1/R$_0^2$',va='top',ha='left',c=colors[0])
+        axs[0].text(t[0],sigmoid[-1]*0.9,' KM',va='top',ha='left',c=colors[1])
+
+
+    k = 250
+    axs[0].plot(t[::k], exact[::k], c='#333333', marker='o',mfc='w',alpha=1, label='exact',ls='None')
+    #axs[0].plot(t, exact, marker='s', mfc='w',mec='k',label='exact')
+    axs[0].plot(tnew, new, label='this\nwork')
+    axs[0].plot(t, sigmoid, '-', label='KM',lw=1)
 
     #axs[0].plot(tworse, worse)
 
-    axs[1].plot(t[:-1], np.diff(exact)/np.diff(t), lw=3, c='k', alpha=0.3, label='exact')
-    axs[1].plot(tnew[:-1], np.diff(new)/np.diff(tnew),  label='new')
-    axs[1].plot(t[:-1], np.diff(sigmoid)/np.diff(t), '-.', label='old')
+    axs[1].plot(t[:-1:k], (np.diff(exact)/np.diff(t))[::k], marker='o',ls='None', c='#333333', mfc='w', alpha=1, label='exact')
+    axs[1].plot(tnew[:-1], np.diff(new)/np.diff(tnew),  label='this\nwork')
+    axs[1].plot(t[:-1], np.diff(sigmoid)/np.diff(t), '-', label='KM',lw=1)
 
     axs[0].set_xlim(t[[0,-1]])
     axs[1].set_xlim(t[[0,-1]])
@@ -315,16 +373,20 @@ def outbreak_size_reduction_upper(R0, Re):
 def plot_outbreak_reduction(R0s):
     fig, ax = pl.subplots(1,1,figsize=(3.5,3.5))
     for iR0, R0 in enumerate(R0s):
-        Re = np.linspace(1, R0, 101)
-        red_ex = 1-model_final(Re) / model_final([R0])[0]
+        Re = np.linspace(1, R0, 31)
+        red_ex = 1 - np.array([model_exact(_Re) for _Re in Re]) / model_exact(R0)
         red_re = outbreak_size_reduction(R0, Re)
         #red_exp = outbreak_size_reduction_upper(R0, Re)
         label = 'exact' if iR0 == 0 else ''
-        pl.plot(Re, red_ex, lw=3,c='k',alpha=0.3,label=label)
-        pl.plot(Re, red_re, label=f'estimation for $R_0$ = {R0:3.1f}')
+        #pl.plot(Re, red_ex, lw=4,c='k',alpha=0.2,label=label)
+        pl.plot(Re, red_ex,'.',mfc='w',mec='#333333',label=label,ms=6,c=colors[iR0])
+        if iR0 == 0:
+            pl.plot(-Re,np.ones_like(Re),lw=2,c='white',alpha=0,label=r'$(R_0^2-R_e^2)/[R_e^2(R_0^2-1)]$')
+        pl.plot(Re, red_re, label=f'$R_0$ = {R0:3.1f}')
         #pl.plot(Re, red_exp,ls='-.')
     ax.set_xlabel('reduced reproduction number R$_e$')
     ax.set_ylabel(r'outbreak size reduction $\rho_\Omega$')
+    ax.set_xlim(Re[[0,-1]])
     ax.yaxis.set_major_formatter(PercentFormatter(xmax=1,decimals=0))
     #ax.set_xscale('log')
     #ax.set_yscale('log')
@@ -332,7 +394,7 @@ def plot_outbreak_reduction(R0s):
     fig.tight_layout()
     return ax
 
-def plot_t_inflection(s0=1-1e-4):
+def plot_t_inflection(s0=1-1e-13):
     fig, ax = pl.subplots(1,1,figsize=(3,4))
 
     #R0s = np.logspace(0.01,1.3,101)
@@ -350,7 +412,7 @@ def plot_t_inflection(s0=1-1e-4):
         t_nw = find_inflection_t_and_r_from_new_approx(s0,R0)[0]
         #t_nw2 = compute_expression(1/2-1/2/R0**2, s0, R0)
         #t_nw3 = compute_expression(1-1/R0, s0, R0)
-        t_si = find_time_of_inflection_old(R0, s0)
+        t_si = find_time_of_inflection_KM(R0, s0)
 
         t_sigmoid.append(t_si)
         t_exact.append(t_ex)
@@ -364,8 +426,74 @@ def plot_t_inflection(s0=1-1e-4):
     #t_new_half_Omega = np.array(t_new_half_Omega)
     #t_new_r_infty = np.array(t_new_r_infty)
     ax.plot(R0s-1, t_exact,lw=3,c='k',alpha=0.3,label='exact')
-    new_handle, = ax.plot(R0s-1, t_new, label='new approx.')
-    sig_handle, = ax.plot(R0s-1, t_sigmoid, '-.', label='old approx.')
+    new_handle, = ax.plot(R0s-1, t_new, label='this work')
+    sig_handle, = ax.plot(R0s-1, t_sigmoid, '-.', label='KM (orig.)')
+    #half_om_handle, = ax.plot(R0s-1, t_new_half_Omega, label='new approx.')
+    #_handle, = ax.plot(R0s-1, t_new_r_infty, label='new approx.')
+
+    fig, iax = pl.subplots(figsize=(3,4))
+    iax.plot(R0s-1, np.abs(1-t_new/t_exact), color=new_handle.get_color(),label='this work')
+    iax.plot(R0s-1, np.abs(1-t_sigmoid/t_exact), color=sig_handle.get_color(),label='KM')
+    #iax.plot(R0s-1, np.abs(1-t_new_half_Omega/t_exact))
+    #iax.plot(R0s-1, np.abs(1-t_new_r_infty/t_exact))
+    iax.plot([5,5],[0.0,0.13],':',c='k',lw=1,alpha=0.5)
+    iax.plot([R0s[0]-1,5],[0.03,0.03],':',lw=1,c='k',alpha=0.5)
+    iax.plot([R0s[0]-1,5],[0.13,0.13],':',lw=1,c='k',alpha=0.5)
+    iax.set_yticks([0,0.03,0.13,0.2,0.3])
+    iax.set_ylim(0,0.3)
+    iax.tick_params(axis='both', which='major', labelsize='medium')
+
+    ax.set_yscale('log')
+    ax.set_xscale('log')
+
+    iax.set_xlabel('basic reproduction number R$_0$-1')
+    iax.legend()
+    iax.set_ylabel('time of peak prevalence (rel. err.)')
+    iax.yaxis.set_major_formatter(PercentFormatter(xmax=1,decimals=0))
+    iax.set_xscale('log')
+    #iax.text(0.03,0.97,'rel.err.',transform=iax.transAxes,va='top')
+
+    ax.legend(loc='upper right')
+
+    fig.tight_layout()
+
+    return ax
+
+
+def plot_t_inflection_old(s0=1-1e-4):
+    fig, ax = pl.subplots(1,1,figsize=(3,4))
+
+    #R0s = np.logspace(0.01,1.3,101)
+    R0s = 1+np.logspace(-2,np.log10(99),301)
+
+    t_sigmoid = []
+    t_exact = []
+    t_new = []
+    t_new_half_Omega = []
+    t_new_r_infty = []
+
+    for iR0, R0 in tqdm(enumerate(R0s)):
+        t_ex = find_time_of_inflection_exact(R0, s0)
+        #t_nw = find_true_time_of_inflection_approx(R0, s0)
+        t_nw = find_inflection_t_and_r_from_new_approx(s0,R0)[0]
+        #t_nw2 = compute_expression(1/2-1/2/R0**2, s0, R0)
+        #t_nw3 = compute_expression(1-1/R0, s0, R0)
+        t_si = find_time_of_inflection_KM(R0, s0)
+
+        t_sigmoid.append(t_si)
+        t_exact.append(t_ex)
+        t_new.append(t_nw)
+        #t_new_half_Omega.append(t_nw2)
+        #t_new_r_infty.append(t_nw3)
+
+    t_sigmoid = np.array(t_sigmoid)
+    t_exact = np.array(t_exact)
+    t_new = np.array(t_new)
+    #t_new_half_Omega = np.array(t_new_half_Omega)
+    #t_new_r_infty = np.array(t_new_r_infty)
+    ax.plot(R0s-1, t_exact,lw=3,c='k',alpha=0.3,label='exact')
+    new_handle, = ax.plot(R0s-1, t_new, label='this work')
+    sig_handle, = ax.plot(R0s-1, t_sigmoid, '-.', label='KM (orig.)')
     #half_om_handle, = ax.plot(R0s-1, t_new_half_Omega, label='new approx.')
     #_handle, = ax.plot(R0s-1, t_new_r_infty, label='new approx.')
 
@@ -411,9 +539,12 @@ def plot_approximations():
     return ax
 
 if __name__=="__main__":
+    import sys
     axf = plot_final()
     axf.get_figure().savefig('./figures/./comparison_outbreak_size.pdf')
     fig, axs = pl.subplots(2,3,figsize=(7,4))
+    #pl.show()
+    #sys.exit(0)
     #plot_epidemic(1.1,axs=axs)
     #plot_epidemic(1.4,axs=axs)
     #plot_epidemic(1.8,axs=axs)
