@@ -183,3 +183,5 @@ cython_debug/
 chatgpt_manuscript_review_and_feedback.md
 TODO.md
 result_data/*.pickle
+
+ZENODO_TOKEN

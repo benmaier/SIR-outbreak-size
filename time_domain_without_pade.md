@@ -110,4 +110,4 @@ The curve itself is as good as $\Omega_2$ allows: at $R_0=5$ the largest deviati
 
 ## Verification
 
-`/private/tmp/claude-501/s/207713151361/scratchpad/nopade.py` (temporary location). It checks the closed form against direct quadrature of the integrand (agreement to 11 digits at $R_0=2.3$, $u=0.7$), that the roots are real, and it produces the tables above against a direct integration of the SIR equations.
+The closed form was checked against direct quadrature of the integrand (agreement to 11 digits at $R_0=2.3$, $u=0.7$), the roots were confirmed to be real, and the tables above were produced against a direct integration of the SIR equations. The functions are `t_of_u`, `new_approx` and `find_inflection_t_and_r_no_pade` in `theory.py`.
