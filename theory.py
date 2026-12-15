@@ -5,98 +5,130 @@ from tqdm import tqdm
 
 
 from scipy.optimize import newton
-from scipy.interpolate import CubicSpline
 
 import matplotlib.pyplot as pl
 
-from bfmplot.sequences import bochenska2 as colors
+from paper_style import COLORS as colors
 
 from matplotlib.ticker import PercentFormatter
 
-from bfmplot.tools import align_legend_right
 
+def _check_parameters(R0, s0):
+    """The closed-form time courses need an outbreak (R0 s0 > 1) and a finite
+    seed. For 1 - s0 below about 1e-8 the root of the polynomial next to 1 is
+    not resolved in double precision and the times lose accuracy."""
+    if not R0*s0 > 1:
+        raise ValueError(f"no outbreak for R0*s0 = {R0*s0} <= 1")
+    if not s0 < 1:
+        raise ValueError("s0 has to be smaller than 1 (the outbreak needs a seed)")
 
-def new_approx(R0, s0, n_r_samples=10001):
-    Omega = 1-1/R0**2
-    rs = np.logspace(-4, np.log10(Omega),n_r_samples)
-    ts = []
-    for r in rs:
-        t_ = compute_expression(r, s0, R0)
-        if len(ts) > 0 and t_ < ts[-1]:
-            break
-        ts.append(t_)
+def _no_pade_setup(R0, s0):
+    """Roots u_k of q(u) = -R0 s0 u^3 + u^2 + R0 u - 1 and partial-fraction
+    weights B_k of (1+u^2)/(u q(u)) = -1/u + sum_k B_k/(u-u_k)."""
+    q = np.poly1d([-R0*s0, 1., R0, -1.])
+    uk = q.roots.astype(complex)
+    B = (1 + uk**2) / (uk * q.deriv()(uk))
+    return uk, B
 
-    rs = np.concatenate(([0.], rs[:len(ts)]))
+def t_of_u(u, R0, s0):
+    """Closed-form time for the m=2 logarithm approximation (no Pade step),
+    as function of u = sqrt(s/s0)."""
+    uk, B = _no_pade_setup(R0, s0)
+    u = np.atleast_1d(u).astype(complex)
+    t = np.log(u) + np.sum(B[None,:]*np.log((1-uk[None,:])/(u[:,None]-uk[None,:])),axis=1)
+    return t.real
 
-    ts = [0.] + ts
-    ts = np.array(ts)
-    ndx = np.argsort(ts)
-    return ts[ndx], rs[ndx]
+def r_of_u(u, R0):
+    return (1/u - u)/R0
 
+def u_of_r(r, R0):
+    return (-R0*r + np.sqrt((R0*r)**2 + 4))/2
 
-def new_worse_approx(R0, s0):
-    Omega = 1-1/R0**2
-    rs = np.logspace(-4, np.log10(Omega*1.01),10001)
-    ts = []
-    for r in rs:
-        t_ = compute_expression_worse_approximation(r, s0, R0)
-        ts.append(t_)
-    ts = [0.] + ts
-    rs = np.concatenate(([0.], rs))
-    ts = np.array(ts)
-    ndx = np.argsort(ts)
-    return ts[ndx], rs[ndx]
+def final_u(R0, s0):
+    """Root of q closest to 1/R0, where the approximate epidemic ends."""
+    _check_parameters(R0, s0)
+    uk, _ = _no_pade_setup(R0, s0)
+    uk = uk[np.abs(uk.imag) < 1e-9].real
+    return uk[(uk > 0) & (uk < 1)].max()
 
+def new_approx(R0, s0, n_r_samples=10001, rel_end=1-1e-3):
+    """Parametric closed-form solution t, r for m=2 without Pade step."""
+    r_final = r_of_u(final_u(R0, s0), R0)
+    rs = np.logspace(-6, np.log10(rel_end*r_final), n_r_samples)
+    ts = t_of_u(u_of_r(rs, R0), R0, s0)
+    return np.concatenate(([0.], ts)), np.concatenate(([0.], rs))
 
-def compute_expression_worse_approximation(r, s0, R):
-    # Define the polynomial coefficients
-    poly_coeffs = [
-         R**3 * s0,               # x^3 term
-        -4 * R**2 * s0,           # x^2 term
-        -8 + 8 * R * s0,              # x term
-         8 - 8*s0,                # constant
-    ]
+def find_inflection_t_and_r_no_pade(s0, R0):
+    """Time of peak prevalence: positive root of 2 R0 s0 u^3 - u^2 - 1 = 0."""
+    _check_parameters(R0, s0)
+    roots = np.roots([2*R0*s0, -1., 0., -1.])
+    u_star = roots[np.abs(roots.imag) < 1e-10].real.max()
+    return t_of_u(u_star, R0, s0)[0], r_of_u(u_star, R0)
 
-    # Compute the roots of the polynomial
-    roots = np.roots(poly_coeffs).astype(complex)
+def _power_mean_setup(R0, s0):
+    """Roots v_k of Q(v) = R0 (1+v)^3 (1 - s0 v^3) - 8 (1 - v^3) and weights C_k
+    for the time-domain solution based on the power mean with exponent 1/3."""
+    R0, s0 = float(R0), float(s0)
+    Q = np.poly1d([R0])*np.poly1d([1., 1.])**3*np.poly1d([-s0, 0., 0., 1.]) - np.poly1d([-8., 0., 0., 8.])
+    vk = Q.roots.astype(complex)
+    C = 24*(1 + vk**2) / ((1 + vk)*Q.deriv()(vk))
+    return vk, C
 
-    # Initialize the result
-    result = 0
+def t_of_v(v, R0, s0):
+    """Closed-form time as function of v = (s/s0)^(1/3), power mean 1/3."""
+    vk, C = _power_mean_setup(R0, s0)
+    v = np.atleast_1d(v).astype(complex)
+    t = -3*np.log(2/(1+v)) + np.sum(C[None,:]*(np.log(1-vk[None,:]) - np.log(v[:,None]-vk[None,:])),axis=1)
+    return t.real
 
-    # Iterate over the roots and compute the summation terms
-    for root in roots:
+def r_of_v(v, R0):
+    return 8*(1-v**3)/(R0*(1+v)**3)
 
-        # Compute the terms in the RootSum expression
-        term1 = np.log(r - root) / (-1 + R*s0 - R**2*s0 * root + 3*R**3*s0 * root**2 / 8)
-        term2 = np.log(-root)    / (-1 + R*s0 - R**2*s0 * root + 3*R**3*s0 * root**2 / 8)
+def final_v(R0, s0):
+    """Real root of Q below 1 where the approximate epidemic ends (negative for R0 > 8)."""
+    _check_parameters(R0, s0)
+    vk, _ = _power_mean_setup(R0, s0)
+    real = vk[np.abs(vk.imag) < 1e-9].real
+    return real[real < 1-1e-9].max()
 
-        # Add the computed terms to the result
-        result += term1 - term2
+def new_approx_power_mean(R0, s0, n_samples=10001, rel_end=1-1e-3, t_tail=10.):
+    """Parametric closed-form solution t, r based on the power mean 1/3.
+    For R0 > 8 the susceptibles are depleted at finite time and r relaxes
+    exponentially afterwards."""
+    vf = final_v(R0, s0)
+    if vf > 1e-9:
+        vs = vf + (1-vf)*(1 - np.logspace(-7, np.log10(rel_end), n_samples))
+        ts = t_of_v(vs, R0, s0)
+        rs = r_of_v(vs, R0)
+    elif vf > -1e-9:
+        # R0 = 8: the susceptibles are depleted only for t -> infinity
+        vs = 1 - np.logspace(-7, np.log10(rel_end), n_samples)
+        ts = t_of_v(vs, R0, s0)
+        rs = r_of_v(vs, R0)
+    else:
+        vs = 1 - np.logspace(-7, 0, n_samples)
+        ts = t_of_v(vs, R0, s0)
+        rs = r_of_v(vs, R0)
+        dt = np.linspace(0, t_tail, 1001)[1:]
+        ts = np.concatenate((ts, ts[-1] + dt))
+        rs = np.concatenate((rs, 1-(1-8/R0)*np.exp(-dt)))
+    return np.concatenate(([0.], ts)), np.concatenate(([0.], rs))
 
-    # Return the final computed value
-    return np.real(result)
+def find_inflection_t_and_r_power_mean(s0, R0):
+    """Time of peak prevalence: root in (0,1) of R0 s0 v^2 (1+v)^4 = 8 (1+v^2)."""
+    _check_parameters(R0, s0)
+    roots = (np.poly1d([float(R0*s0), 0., 0.])*np.poly1d([1., 1.])**4 - np.poly1d([8., 0., 8.])).roots
+    roots = roots[(np.abs(roots.imag) < 1e-10) & (roots.real > 0) & (roots.real < 1)].real
+    v_star = roots.max()
+    return t_of_v(v_star, R0, s0)[0], r_of_v(v_star, R0)
 
-def compute_expression(r, s0, R):
+def find_time_of_inflection_exact_precise(R0, s0):
+    from scipy.integrate import solve_ivp
+    f = lambda t, y: [-R0*y[0]*y[1], y[1]*(R0*y[0]-1)]
+    ev = lambda t, y: R0*y[0]-1
+    ev.terminal = True
+    return solve_ivp(f, [0, 1e6], [s0, 1-s0], events=ev, rtol=1e-11, atol=1e-20).t_events[0][0]
 
-    # Define the polynomial coefficients
-    poly_coeffs = [
-        R**4 * s0,                # x^4 term
-        -6 * R**3 * s0 + 2*R**2,   # x^3 term
-        18 * R**2 * s0 - 2*R**2,  # x^2 term
-        -32 * R * s0 + 32,         # x term
-        -32 + 32*s0,               # constant
-    ]
-
-    roots = np.roots(poly_coeffs)
-
-    result = 0
-
-    g = ((16 + (R*roots)**2) * np.log(roots/(roots-r))) \
-            / \
-         (16 - 16 * R * s0 - 2 * R**2 * roots + 18 * R**2 * s0 * roots \
-          + 3 * R**2 * roots**2 - 9 * R**3 * s0 * roots**2 + 2 * R**4 * s0 * roots**3)
-
-    return np.real(g.sum())
 
 def find_inflection_t_and_r_from_new_approx(s0, R):
 
@@ -164,12 +196,6 @@ def model_exact(R0, s0=1):
     return res
 
 
-def model_integrate_until_inflection(t0, R0, s0):
-    model = epk.SIRModel(R0, recovery_rate=1)\
-               .set_initial_conditions({'S':s0, 'I': 1-s0})
-    t, res = model.integrate_until(t0, stop_condition=lambda t, y: R0*y[0]*y[1]-y[1])
-    return t
-
 def model_find_inflection_point(t0,R0,s0):
     model = epk.SIRModel(R0, recovery_rate=1)\
                .set_initial_conditions({'S':s0, 'I': 1-s0})
@@ -179,11 +205,6 @@ def model_find_inflection_point(t0,R0,s0):
 
     return t[np.argmax(res['I'])]
 
-def analyze(t, R0, s0):
-    exact = model_exact_integrated(t, R0, s0)
-    new = new_approx(t, R0, s0)
-    sigmoid = sigmoid_approx(t, R0, s0)
-    return {'exact': exact, 'sigmoid': sigmoid,'new':new}
 
 def sigmoid_final(R0):
     return 2/R0*(1-1/R0)
@@ -197,12 +218,6 @@ def complicated_new_final(R0):
     B = 3**(1/3)
     return 1 - B/27 * ( (A**(2/3) - B)/A**(1/3) )**4
 
-def model_final(R0s, s0=1-1e-7):
-    exact = []
-    for R0 in R0s:
-        _exact = model_exact([0,1e9], R0, s0)[-1]
-        exact.append(_exact)
-    return np.array(exact)
 
 def plot_final(s0=1):
     R0s = np.linspace(1.001, 3,301)
@@ -275,36 +290,8 @@ def plot_final(s0=1):
 
     return pl.gca()
 
-def find_time_of_inflection_approx(R0, s0=1-1e7):
-    r_inflection = 1-1/R0
-    t_inflection = compute_expression(r_inflection, s0, R0)
-    return t_inflection
 
-def find_true_time_of_inflection_approx(R0, s0=1-1e7):
-    t, r = new_approx(R0, s0, n_r_samples=1001)
-    t = t[1:]
-    r = r[1:]
-    #print(t, r)
-    r_inflection = 1-1/R0
-    a = np.diff(np.sign(np.diff(np.diff(r)/np.diff(t))))
-    #pl.figure()
-    #pl.plot(t, r)
-    #pl.title(f"{R0=}")
-    #print(np.diff(np.diff(r)))
-    #pl.plot(np.diff(np.diff(r)/np.diff(t)))
-    #pl.plot(np.sign(np.diff(np.diff(r))))
-    ndx = np.where(a != 0)[0][0]
-    r_inflection = r[ndx]
-    r -= r_inflection
-    t_inflection = compute_expression(r_inflection, s0, R0)
-    func = lambda x: np.interp(x, t, r)
-    true_t_inflection = newton(func, t_inflection)
-    return true_t_inflection
-
-def find_time_of_inflection_exact(R0, s0=1-1e7):
-    return model_integrate_until_inflection(0, R0, s0)[-1]
-
-def find_time_of_inflection_exact(R0,s0=1-1e7):
+def find_time_of_inflection_exact(R0,s0=1-1e-7):
     return model_find_inflection_point(0,R0,s0)
 
 def find_time_of_inflection_KM(R0, s0=1-1e-7):
@@ -321,30 +308,34 @@ def plot_epidemic(R0, s0=1-1e-4, axs=None,plot_final_size_guides=False):
     t = np.linspace(tnew[0],tnew[-1],10001)
     exact = model_exact_integrated(t, R0, s0)
     sigmoid = sigmoid_approx(t, R0, s0)
-    tworse, worse = new_worse_approx(R0, s0)
 
     if axs is None:
         fig, axs = pl.subplots(1,2)
 
     if plot_final_size_guides:
-        axs[0].plot(t[[0,-1]], 2*[exact[-1]], ':',lw=1,c='#999999')
-        axs[0].plot(t[[0,-1]], 2*[new[-1]], ':',lw=1,c=colors[0])
+        r_exact_final = model_exact(R0, s0)
+        r_new_final = r_of_u(final_u(R0, s0), R0)
+        axs[0].plot(t[[0,-1]], 2*[r_exact_final], ':',lw=1,c='#999999')
+        axs[0].plot(t[[0,-1]], 2*[r_new_final], ':',lw=1,c=colors[0])
         axs[0].plot(t[[0,-1]], 2*[sigmoid[-1]], ':',lw=1,c=colors[1])
-        axs[0].text(t[0],exact[-1],' exact',va='bottom',ha='left')
-        axs[0].text(t[0],new[-1]*0.98,' 1-1/R$_0^2$',va='top',ha='left',c=colors[0])
+        axs[0].text(t[0],r_exact_final,' exact',va='bottom',ha='left')
+        axs[0].text(t[0],r_new_final*0.98,' 1-1/R$_0^2$',va='top',ha='left',c=colors[0])
         axs[0].text(t[0],sigmoid[-1]*0.9,' KM',va='top',ha='left',c=colors[1])
 
 
     k = 250
     axs[0].plot(t[::k], exact[::k], c='#333333', marker='o',mfc='w',alpha=1, label='exact',ls='None')
     #axs[0].plot(t, exact, marker='s', mfc='w',mec='k',label='exact')
-    axs[0].plot(tnew, new, label='this\nwork')
+    axs[0].plot(tnew, new, '--', label='G')
+    tpm, rpm = new_approx_power_mean(R0, s0)
+    axs[0].plot(tpm, rpm, '-', color=colors[2], lw=1.3, label='M$_{1/3}$')
     axs[0].plot(t, sigmoid, '-', label='KM',lw=1)
 
     #axs[0].plot(tworse, worse)
 
     axs[1].plot(t[:-1:k], (np.diff(exact)/np.diff(t))[::k], marker='o',ls='None', c='#333333', mfc='w', alpha=1, label='exact')
-    axs[1].plot(tnew[:-1], np.diff(new)/np.diff(tnew),  label='this\nwork')
+    axs[1].plot(tnew[:-1], np.diff(new)/np.diff(tnew), '--', label='G')
+    axs[1].plot(tpm[:-1], np.diff(rpm)/np.diff(tpm), '-', color=colors[2], lw=1.3, label='M$_{1/3}$')
     axs[1].plot(t[:-1], np.diff(sigmoid)/np.diff(t), '-', label='KM',lw=1)
 
     axs[0].set_xlim(t[[0,-1]])
@@ -352,16 +343,6 @@ def plot_epidemic(R0, s0=1-1e-4, axs=None,plot_final_size_guides=False):
 
     axs[0].set_title(f'R$_0$ = {R0:3.1f}')
     #axs[1].plot(tworse[:-1], np.diff(worse)/np.diff(tworse))
-
-
-def plot_pade_approximation(R0):
-    pl.figure()
-
-    Omega = 1-1/R0**2
-    rs = np.logspace(-4, np.log10(Omega),101)
-    pl.plot(rs, np.sqrt(1+rs**2*R0**2/4),lw=3)
-    pl.plot(rs, (1+rs**2*R0**2/8)/(1-rs**2*R0**2/16))
-    pl.plot(rs, (3*rs**2*R0**2/4+4)/(rs**2*R0**2/4+4))
 
 
 def outbreak_size_reduction(R0, Re):
@@ -394,11 +375,11 @@ def plot_outbreak_reduction(R0s):
     fig.tight_layout()
     return ax
 
-def plot_t_inflection(s0=1-1e-13):
+def plot_t_inflection(s0=1-1e-4, iax=None):
     fig, ax = pl.subplots(1,1,figsize=(3,4))
 
     #R0s = np.logspace(0.01,1.3,101)
-    R0s = 1+np.logspace(-2,np.log10(99),301)
+    R0s = np.unique(np.concatenate((1+np.logspace(-2,2,301), [6., 21., 101.])))
 
     t_sigmoid = []
     t_exact = []
@@ -407,12 +388,10 @@ def plot_t_inflection(s0=1-1e-13):
     t_new_r_infty = []
 
     for iR0, R0 in tqdm(enumerate(R0s)):
-        t_ex = find_time_of_inflection_exact(R0, s0)
-        #t_nw = find_true_time_of_inflection_approx(R0, s0)
-        t_nw = find_inflection_t_and_r_from_new_approx(s0,R0)[0]
-        #t_nw2 = compute_expression(1/2-1/2/R0**2, s0, R0)
-        #t_nw3 = compute_expression(1-1/R0, s0, R0)
+        t_ex = find_time_of_inflection_exact_precise(R0, s0)
+        t_nw = find_inflection_t_and_r_no_pade(s0,R0)[0]
         t_si = find_time_of_inflection_KM(R0, s0)
+        t_new_half_Omega.append(find_inflection_t_and_r_power_mean(s0, R0)[0])
 
         t_sigmoid.append(t_si)
         t_exact.append(t_ex)
@@ -431,16 +410,22 @@ def plot_t_inflection(s0=1-1e-13):
     #half_om_handle, = ax.plot(R0s-1, t_new_half_Omega, label='new approx.')
     #_handle, = ax.plot(R0s-1, t_new_r_infty, label='new approx.')
 
-    fig, iax = pl.subplots(figsize=(3,4))
-    iax.plot(R0s-1, np.abs(1-t_new/t_exact), color=new_handle.get_color(),label='this work')
+    pl.close(fig)
+    if iax is None:
+        fig, iax = pl.subplots(figsize=(3,4))
+    else:
+        fig = iax.get_figure()
+    t_pm = np.array(t_new_half_Omega)
+    iax.plot(R0s-1, np.abs(1-t_new/t_exact), '--', color=new_handle.get_color(),label='G')
+    iax.plot(R0s-1, np.abs(1-t_pm/t_exact), '-', color=colors[2],label='M$_{1/3}$')
     iax.plot(R0s-1, np.abs(1-t_sigmoid/t_exact), color=sig_handle.get_color(),label='KM')
     #iax.plot(R0s-1, np.abs(1-t_new_half_Omega/t_exact))
     #iax.plot(R0s-1, np.abs(1-t_new_r_infty/t_exact))
-    iax.plot([5,5],[0.0,0.13],':',c='k',lw=1,alpha=0.5)
-    iax.plot([R0s[0]-1,5],[0.03,0.03],':',lw=1,c='k',alpha=0.5)
-    iax.plot([R0s[0]-1,5],[0.13,0.13],':',lw=1,c='k',alpha=0.5)
-    iax.set_yticks([0,0.03,0.13,0.2,0.3])
-    iax.set_ylim(0,0.3)
+    iax.set_yscale('log')
+    iax.set_ylim(1e-6, 1)
+    iax.set_yticks([1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1, 1])
+    iax.set_yticklabels(['0.0001%', '0.001%', '0.01%', '0.1%', '1%', '10%', '100%'])
+    iax.minorticks_off()
     iax.tick_params(axis='both', which='major', labelsize='medium')
 
     ax.set_yscale('log')
@@ -449,80 +434,13 @@ def plot_t_inflection(s0=1-1e-13):
     iax.set_xlabel('basic reproduction number R$_0$-1')
     iax.legend()
     iax.set_ylabel('time of peak prevalence (rel. err.)')
-    iax.yaxis.set_major_formatter(PercentFormatter(xmax=1,decimals=0))
     iax.set_xscale('log')
     #iax.text(0.03,0.97,'rel.err.',transform=iax.transAxes,va='top')
 
     ax.legend(loc='upper right')
 
-    fig.tight_layout()
+    return iax, R0s, t_exact, t_new, t_sigmoid, t_pm
 
-    return ax
-
-
-def plot_t_inflection_old(s0=1-1e-4):
-    fig, ax = pl.subplots(1,1,figsize=(3,4))
-
-    #R0s = np.logspace(0.01,1.3,101)
-    R0s = 1+np.logspace(-2,np.log10(99),301)
-
-    t_sigmoid = []
-    t_exact = []
-    t_new = []
-    t_new_half_Omega = []
-    t_new_r_infty = []
-
-    for iR0, R0 in tqdm(enumerate(R0s)):
-        t_ex = find_time_of_inflection_exact(R0, s0)
-        #t_nw = find_true_time_of_inflection_approx(R0, s0)
-        t_nw = find_inflection_t_and_r_from_new_approx(s0,R0)[0]
-        #t_nw2 = compute_expression(1/2-1/2/R0**2, s0, R0)
-        #t_nw3 = compute_expression(1-1/R0, s0, R0)
-        t_si = find_time_of_inflection_KM(R0, s0)
-
-        t_sigmoid.append(t_si)
-        t_exact.append(t_ex)
-        t_new.append(t_nw)
-        #t_new_half_Omega.append(t_nw2)
-        #t_new_r_infty.append(t_nw3)
-
-    t_sigmoid = np.array(t_sigmoid)
-    t_exact = np.array(t_exact)
-    t_new = np.array(t_new)
-    #t_new_half_Omega = np.array(t_new_half_Omega)
-    #t_new_r_infty = np.array(t_new_r_infty)
-    ax.plot(R0s-1, t_exact,lw=3,c='k',alpha=0.3,label='exact')
-    new_handle, = ax.plot(R0s-1, t_new, label='this work')
-    sig_handle, = ax.plot(R0s-1, t_sigmoid, '-.', label='KM (orig.)')
-    #half_om_handle, = ax.plot(R0s-1, t_new_half_Omega, label='new approx.')
-    #_handle, = ax.plot(R0s-1, t_new_r_infty, label='new approx.')
-
-    iax = ax.inset_axes([0.2,0.15,0.35,0.5])
-    iax.plot(R0s-1, np.abs(1-t_new/t_exact), color=new_handle.get_color())
-    iax.plot(R0s-1, np.abs(1-t_sigmoid/t_exact), '-.', color=sig_handle.get_color())
-    #iax.plot(R0s-1, np.abs(1-t_new_half_Omega/t_exact))
-    #iax.plot(R0s-1, np.abs(1-t_new_r_infty/t_exact))
-    iax.plot([5,5],[0.0,0.13],':',c='k',lw=1,alpha=0.5)
-    iax.plot([R0s[0]-1,5],[0.03,0.03],':',lw=1,c='k',alpha=0.5)
-    iax.plot([R0s[0]-1,5],[0.13,0.13],':',lw=1,c='k',alpha=0.5)
-    iax.set_yticks([0,0.03,0.13,0.2,0.3])
-    iax.set_ylim(0,0.3)
-    iax.tick_params(axis='both', which='major', labelsize='small')
-
-    ax.set_yscale('log')
-    ax.set_xscale('log')
-
-    ax.set_xlabel('basic reproduction number $R_0-1$')
-    ax.set_ylabel('time of peak prevalence')
-    iax.yaxis.set_major_formatter(PercentFormatter(xmax=1,decimals=0))
-    iax.set_xscale('log')
-    iax.text(0.03,0.97,'rel.err.',transform=iax.transAxes,va='top')
-
-    ax.legend(loc='upper right')
-
-    fig.tight_layout()
-
-    return ax
 
 def plot_approximations():
     fig, ax = pl.subplots(1,1,figsize=(4,3.75))
@@ -539,45 +457,5 @@ def plot_approximations():
     return ax
 
 if __name__=="__main__":
-    import sys
-    axf = plot_final()
-    axf.get_figure().savefig('./figures/./comparison_outbreak_size.pdf')
-    fig, axs = pl.subplots(2,3,figsize=(7,4))
-    #pl.show()
-    #sys.exit(0)
-    #plot_epidemic(1.1,axs=axs)
-    #plot_epidemic(1.4,axs=axs)
-    #plot_epidemic(1.8,axs=axs)
-    plot_epidemic(1.1,axs=axs[:,0])
-    plot_epidemic(1.7,axs=axs[:,1])
-    plot_epidemic(2.3,axs=axs[:,2])
-    #plot_pade_approximation(1.9)
-
-    axs[0,0].set_ylabel('share of recovereds r(t)')
-    axs[1,0].set_ylabel('prevalence j(t)')
-    axs[1,1].set_xlabel('time t')
-    axs[0,0].legend()
-
-
-    fig.tight_layout()
-    fig.savefig('./figures/outbreak_dynamics.pdf')
-
-    ax = plot_outbreak_reduction([1.1,1.7,2.3,5])
-    ax.get_figure().savefig('./figures/outbreak_size_reduction.pdf')
-
-    ax = plot_t_inflection()
-    ax.get_figure().savefig('./figures/t_inflection.pdf')
-
-    plot_epidemic(2.75)
-
-    print(f"{outbreak_size_reduction(R0=2.5,Re=1.25)=}")
-    print(f"{outbreak_size_reduction(R0=5.0,Re=2.50)=}")
-
-    ax = plot_approximations()
-    ax.get_figure().savefig('./figures/log-approx.pdf')
-
-    pl.show()
-
-
-
-
+    print("This module contains the analytical results and plotting functions.")
+    print("Run the Fig*.py scripts to produce the figures of the paper, see README.md.")

@@ -9,8 +9,7 @@ from get_contact_matrix import countries, load_contact_data
 
 from scipy.optimize import newton
 
-from bfmplot.sequences import bochenska2 as colors, markers
-from bfmplot.tools import align_legend_right
+from paper_style import COLORS as colors, MARKERS as markers
 
 from theory import sigmoid_final, complicated_new_final, outbreak_size_reduction
 
@@ -108,7 +107,6 @@ def get_model_raw(R0=1,infection_rate_norm=1,i00=_i0,CI=None,CA=None,Ns=None,ini
 
 
     if initialize_in == 'I':
-        print("bello")
         initial_conditions = {}
         for i in range(Nage):
             initial_conditions.update({ f'S{i}': Ns[i]*(1-i00), f'I{i}': i00*Ns[i] })
@@ -116,7 +114,6 @@ def get_model_raw(R0=1,infection_rate_norm=1,i00=_i0,CI=None,CA=None,Ns=None,ini
         #print(sum([v for k, v in initial_conditions.items() if k.startswith('I')])/Ntot)
         #print(sum([v for k, v in initial_conditions.items() if k.startswith('S')])/Ntot)
     elif initialize_in == 'eigenvector':
-        print("hallo")
         initial_conditions = {}
         for i in range(Nage):
             initial_conditions.update({ f'S{i}': Ns[i]})
@@ -164,7 +161,9 @@ def get_response_curve(R0s,i00=_i0,CI=None,CA=None,Ns=None):
     for i, R0 in enumerate(tqdm(R0s)):
         model = get_model_raw(R0=R0,infection_rate_norm=norm,i00=i00,CI=CI,CA=CA,Ns=Ns)
         R0_calibrated = model.get_next_generation_matrix_leading_eigenvalue()
-        res = model.integrate([0,1e9])
+        # integrate on a time grid: a single step to a very late time can end
+        # before the outbreak is over without raising an error
+        res = model.integrate(np.linspace(0,2e4,20001))
         Omegas[i] = get_relative_R_end(res,Ns.sum())
         new_R0s[i] = R0_calibrated
 
@@ -762,10 +761,8 @@ def country_absolute_errors():
 
     leg = ax[0].legend(handles_1, labels_1, frameon=True, edgecolor='None',borderpad=0,fontsize='small')
     leg.get_frame().set_facecolor((1,1,1,0.05))
-    align_legend_right(leg)
     leg = ax[4].legend(handles_2, labels_2, frameon=True, edgecolor='None', borderpad=0,fontsize='small')
     leg.get_frame().set_facecolor((1,1,1,0.05))
-    align_legend_right(leg)
 
         #print(country['country'], np.all(np.abs(1-heuristic/Omega) <= np.abs(1-SIR_exact/Omega)))
     for j in range(8):

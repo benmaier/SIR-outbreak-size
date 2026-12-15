@@ -178,3 +178,8 @@ cython_debug/
 .pypirc
 
 .DS_Store
+
+# private notes and large local results that are not part of the archive
+chatgpt_manuscript_review_and_feedback.md
+TODO.md
+result_data/*.pickle
