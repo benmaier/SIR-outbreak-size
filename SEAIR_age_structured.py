@@ -416,7 +416,7 @@ def plot_country_reduction(which='Omega'):
 
     ax[0].set_ylabel(ylabel,loc='bottom')
     ax[0].set_ylim(0,1)
-    ax[-1].legend(loc=(0.37,0.5),fontsize='medium',)
+    ax[0].legend(loc=(0.36,0.42),fontsize='x-large')
     #ax[0].set_ylim(1e-3,1)
     #ax[0].set_yscale('log')
         #ax[i].set_xlim(1,20)
