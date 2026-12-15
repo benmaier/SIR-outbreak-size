@@ -1,6 +1,6 @@
 # The outbreak size in SIR-type models
 
-Code and data for the paper "The outbreak size in SIR-type models is approximately 1 - 1/R0^2" by Benjamin F. Maier.
+Code and data for the paper "The outbreak size in SIR-type models scales as 1 - 1/R0^2" by Benjamin F. Maier.
 
 The paper derives closed-form bounds on the final outbreak size of SIR-type models from inequalities between means, a heuristic for the reduction in outbreak size, and closed-form approximations of the temporal evolution of an outbreak. The results are compared with an age-structured SEAIR model that is calibrated with contact matrices of eight countries.
 
