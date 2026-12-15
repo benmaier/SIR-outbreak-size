@@ -17,6 +17,8 @@ import json
 
 import matplotlib.pyplot as pl
 
+import pickle
+
 #Nage = 10
 #Ns = np.loadtxt('data/population.csv',skiprows=1,delimiter=',')[:,1]
 
@@ -106,10 +108,11 @@ def get_model_raw(R0=1,infection_rate_norm=1,i00=_i0,CI=None,CA=None,Ns=None,ini
             ])
 
 
-    if initialize_in == 'I':
+    if len(initialize_in) == 1 and initialize_in in ['E','A','I']:
+        _I = initialize_in
         initial_conditions = {}
         for i in range(Nage):
-            initial_conditions.update({ f'S{i}': Ns[i]*(1-i00), f'I{i}': i00*Ns[i] })
+            initial_conditions.update({ f'S{i}': Ns[i]*(1-i00), f'{_I}{i}': i00*Ns[i] })
 
         #print(sum([v for k, v in initial_conditions.items() if k.startswith('I')])/Ntot)
         #print(sum([v for k, v in initial_conditions.items() if k.startswith('S')])/Ntot)
@@ -172,26 +175,33 @@ def get_response_curve(R0s,i00=_i0,CI=None,CA=None,Ns=None):
 def get_epidemic_curves(R0,i00=_i0,CI=None,CA=None,Ns=None,initialize_in='I', return_full_result=False):
     model_initial = get_model_raw(i00=0,CI=CI,CA=CA,Ns=Ns) # setup in disease-free state to compute R0
     model_R0_initial = model_initial.get_next_generation_matrix_leading_eigenvalue()
-    Tg = model_initial.get_mean_generation_time()
     norm = model_R0_initial
-    Tmax = -2*np.log(_i0) / (R0-1) * np.log(1+R0) * Tg
-    t = np.linspace(0,Tmax,3001)
     model = get_model_raw(R0=R0,infection_rate_norm=norm,i00=i00,CI=CI,CA=CA,Ns=Ns,initialize_in=initialize_in)
-    R0_calibrated = model.get_next_generation_matrix_leading_eigenvalue()
+    Tmax = model.get_estimated_integration_tmax(i00)
+    t = np.linspace(0,Tmax,3001)
+    #R0_calibrated = model.get_next_generation_matrix_leading_eigenvalue()
+
     res = model.integrate(t)
+
     _S = filter(lambda k: k.startswith('S'), res)
-    _I = filter(lambda k: k.startswith('E') or k.startswith('A') or k.startswith('I'), res)
+    _E = filter(lambda k: k.startswith('E'), res)
+    _I = filter(lambda k: k.startswith('I'), res)
+    _A = filter(lambda k: k.startswith('A'), res)
     _R = filter(lambda k: k.startswith('R'), res)
 
     N = Ns.sum()
     S = sum([res[k]/N for k in _S])
+    E = sum([res[k]/N for k in _E])
     I = sum([res[k]/N for k in _I])
+    A = sum([res[k]/N for k in _A])
     R = sum([res[k]/N for k in _R])
 
+    J = E + A + I
+
     if return_full_result:
-        return t, S, I, R, res, Ns
+        return t, S, E, A, I, R, J, res, Ns
     else:
-        return t, S, I, R
+        return t, S, J, R
 
 
 
@@ -249,6 +259,31 @@ def make_max_prev_analysis_for_all_countries(initialize_in='I'):
 
     with open(f'./result_data/max_prevalence_for_countries_initialize_in_{initialize_in}.json', 'w') as f:
         json.dump(results, f)
+
+def make_full_curve_analysis_for_all_countries(initialize_in='I'):
+    R0s = np.linspace(1.1,10,60)
+    results = {'R0': R0s, 'results': []}
+    pbar = tqdm(total=len(countries.codes)*len(R0s))
+    for country in countries.codes:
+        C, N = load_contact_data(country)
+        by_R0 = []
+        for R0 in R0s:
+            t, S, E, A, I, R, J, res, Ns = get_epidemic_curves(R0, CI=C, CA=C*0.5, Ns=N,initialize_in=initialize_in,
+                                             return_full_result=True)
+            pbar.update(1)
+            by_R0.append({'t': t, 'S': S, 'E':E,'A':A,'I':I, 'res': res})
+        result = {}
+        result['countrycode'] = country
+        result['country'] = countries.name(country)
+        result['Ns'] = Ns
+        result['N'] = Ns.sum()
+        result['curves_by_R0'] = by_R0
+        results['results'].append(result)
+
+    with open(f'./result_data/full_curves_for_countries_initialize_in_{initialize_in}.pickle', 'wb') as f:
+        pickle.dump(results, f)
+
+    return results
 
 def make_analysis_for_all_countries():
     results = []
@@ -367,7 +402,7 @@ def plot_country_reduction(which='Omega'):
         theory_label = r'$\frac{R_0^2-R_e^2}{R_e^2(R_0^2-1)}$'
         ylabel = 'outbreak size\nreduction $\\rho_\\Omega$'
     else:
-        fn = './result_data/max_prevalence_for_countries.json'
+        fn = './result_data/max_prevalence_for_countries_initialize_in_I.json'
         theory_func = imax_reduction_theory
         theory_label = r'$\frac {R_0(1+\log R_e)/R_e - 1 - \log R_0} {R_0-1-\log R_0}$'
         ylabel = 'prevalence\nreduction $\\rho_j$'
@@ -462,13 +497,16 @@ def inflection_time_heuristic(R0, j0=_i0):
 def inflection_time_increase_theory(R0, Re):
     return ((Re - 1)/(R0 - 1))
 
-def relative_inflection_time(R0, Re, f, base='R0'):
+def inflection_time_gamma_approx(R0, shape, scale,j0=_i0):
+    return (-np.log(j0/2)) / (R0**(1/shape)-1) * scale
+
+def relative_inflection_time(R0, Re, f, base='R0',**kwargs):
     if not isinstance(base,str) and base == 2:
-        return f(Re) / f(2)
+        return f(Re,**kwargs) / f(2,**kwargs)
     elif base == 'R0':
-        return 1 - f(Re) / f(R0)
+        return 1 - f(Re,**kwargs) / f(R0,**kwargs)
     else:
-        return f(R0) / f(Re) - 1
+        return f(R0,**kwargs) / f(Re,**kwargs) - 1
 
 def relative_inflection_time_2021(R0, Re, base='R0'):
     f = inflection_time_theory_2021
@@ -490,14 +528,16 @@ def inflection_time_increase_theory_2(R0, Re, j0=_i0):
     return (R0-1)/(Re-1) * (-np.log(_i0) + np.log(1-1/Re)) / (-np.log(_i0) + np.log(1-1/R0)) \
             -1
 
-def plot_country_inflection_time_increase():
+def plot_country_inflection_time_increase(shape,scale):
     fig, ax = pl.subplots(1,5,figsize=(11,1.8),sharex=False,sharey=True)
     ax = ax.flatten()
     fn = './result_data/max_prevalence_for_countries_initialize_in_eigenvector.json'
-    theory_func = lambda R0, Re: relative_inflection_time(Re,R0,inflection_time_heuristic,base='Re')
+    kwargs = {'shape':shape,'scale':scale}
+    theory_func = lambda R0, Re: relative_inflection_time(Re,R0,inflection_time_gamma_approx,base='Re',**kwargs)
     theory_func_2 = lambda R0, Re: relative_inflection_time(Re,R0,inflection_time_simple,base='Re')
     #theory_func_2 = inflection_time_increase_theory
-    theory_label = r'$\frac{R_0 - R_e}{R_e - 1}$'
+    gamma_label  = r'$\frac{R_0^{1/\alpha} - R_e^{1/\alpha}}{R_e^{1/\alpha} - 1}$'
+    simple_label = r'$\frac{R_0 - R_e}{R_e - 1}$'
     ylabel = 'peak time\nincrease $\\eta_t$'
     with open(fn, 'r') as f:
         countries = json.load(f)
@@ -520,9 +560,8 @@ def plot_country_inflection_time_increase():
             red = Om/Om_base - 1
             handle, = ax[jn].plot(Re-1, red, ls='None',marker=markers[i],ms=3, alpha=0.2,color=colors[3])
             if i == len(countries)-1:
-                label = theory_label
-                ax[jn].plot(thRe-1, theory_func(R0_base, thRe),color='k',alpha=1,lw=1.5,label=label)
-                ax[jn].plot(thRe-1, theory_func_2(R0_base, thRe),'-.',color='k',alpha=1,lw=1.5)
+                ax[jn].plot(thRe-1, theory_func(R0_base, thRe),color='k',alpha=1,lw=1.5,label=gamma_label)
+                #ax[jn].plot(thRe-1, theory_func_2(R0_base, thRe),'-.',color='k',alpha=1,lw=1.5,label=simple_label)
             ax[jn].set_xlim((thRe[0]-1), R0_base-1)
 
             ax[jn].set_title(f'R$_0$ = {R0_base:3.1f}')

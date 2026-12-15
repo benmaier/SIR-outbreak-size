@@ -4,24 +4,26 @@ from scipy.integrate import simpson
 
 import matplotlib.pyplot as pl
 
+from tqdm import tqdm
+
 Tg = 1
-shape = 3
+shape = 4
 scale = Tg / shape
 
-I0 = 0.2
+I0 = 0.01
 R0 = 2
 S0 = 1-I0
 
-dt = 0.01
+# Oscillations arise if g(tau) is super narrow and dt is too small ---> leaky
+dt = 0.001
 cutoff = 6*Tg
 n_cutoff = int(cutoff/dt)
 
 S_init = np.ones(n_cutoff+1)
 #S_init *= 1-I0
 S_init[-1] = I0
-print(len(S_init))
 
-Tmax = 50*Tg
+Tmax = 15*Tg
 Nstep = int(Tmax / dt)
 t = np.linspace(0,Tmax,Nstep+1)
 tau = np.linspace(0,cutoff,n_cutoff+1)
@@ -40,7 +42,7 @@ S = S_init.tolist()
 
 F = []
 
-for i, _t in enumerate(t):
+for i, _t in enumerate(tqdm(t)):
 
     _S = np.array(S[i:i+n_cutoff+1][::-1])
     #print(_S)
@@ -57,12 +59,13 @@ S = np.array(S[n_cutoff+1:])
 
 
 I = 1 - S -F
+Imax = 1-1/R0+np.log(1/(S0*R0))/R0
 
 pl.plot(t, S)
 pl.plot(t, F)
 pl.plot(t, I)
 pl.plot(t, np.ones_like(t)/R0,'k:')
-pl.plot(t, np.ones_like(t)*(1-(1+np.log(R0))/R0),'k:')
+pl.plot(t, np.ones_like(t)*Imax,'k:')
 
 i = np.argmax(I)
 pl.plot(t[[i,i]],[0,1],'k:')

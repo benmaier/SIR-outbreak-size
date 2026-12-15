@@ -1,5 +1,5 @@
 import numpy as np
-from SEAIR_age_structured import get_epidemic_curves, load_contact_data, countries, make_max_prev_analysis_for_all_countries, _i0, get_homog_model_epidemic_curves
+from SEAIR_age_structured import get_epidemic_curves, load_contact_data, countries, make_max_prev_analysis_for_all_countries, _i0, get_homog_model_epidemic_curves, make_full_curve_analysis_for_all_countries
 import matplotlib.pyplot as pl
 from tqdm import tqdm
 import matplotlib.ticker as mtick
@@ -19,10 +19,10 @@ def test():
             C, N = load_contact_data(country)
             Ntot = N.sum()
             for j,init in enumerate(['I','eigenvector']):
-                t, S, I, R, res, Ns = get_epidemic_curves(R0, CI=C, CA=C*0.5, Ns=N,initialize_in=init,
+                t, S, E, A, I, R, J, res, Ns = get_epidemic_curves(R0, CI=C, CA=C*0.5, Ns=N,initialize_in=init,
                                                  return_full_result=True)
                 a.plot(t, S)
-                a.plot(t, I)
+                a.plot(t, J)
                 a.plot(t, R)
                 for k, v in res.items():
                     ax2[j,i].plot(t, v, label=k)
@@ -50,5 +50,7 @@ def test():
     pl.show()
 
 if __name__ == "__main__":
-    make_max_prev_analysis_for_all_countries(initialize_in='eigenvector')
+    #make_max_prev_analysis_for_all_countries(initialize_in='eigenvector')
     #test()
+    from rich import print
+    print(make_full_curve_analysis_for_all_countries(initialize_in='E'))

@@ -6,8 +6,8 @@ from bfmplot.sequences import bochenska2 as colors
 from scipy.stats import gamma
 
 n = 30
-q1 = 30
-q2 = 1
+q1 = 10
+q2 = 10
 
 default_rate = 1.
 
@@ -145,7 +145,9 @@ pl.figure()
 pl.plot([1/R0]*2,pl.gca().get_ylim())
 pl.plot(resSIR['S'], resSIR['I'],label='SIR')
 pl.plot(res['S'], J,label='two peaks')
+
 Imax = 1-1/R0 - np.log(R0)/R0
+
 pl.plot([0,1],[Imax]*2,':')
 pl.plot([0,1],[Imax*TP/Tg]*2,':')
 pl.legend()
@@ -197,6 +199,8 @@ pl.figure(figsize=(8,6))
 
 incSIR2 = -np.diff(resSIR['S'])/np.diff(t)
 inc2 = -np.diff(res['S'])/np.diff(t)
+tx = t[[0,-1]]
+
 
 pl.plot(t, resSIR['I'],c=colors[0],label='prev')
 pl.plot(t, J,c=colors[0])
@@ -208,7 +212,8 @@ pl.plot(t[1:], incSIR2,c='k',zorder=-1000,lw=2,alpha=0.3,label='inc2')
 pl.plot(t[1:], inc2, c='k',zorder=-1000,lw=2,alpha=0.3)
 pl.plot(t, FOI_SIR,c=colors[3],label='FOI')
 pl.plot(t, FOI, c=colors[3])
-pl.plot(t[[0,-1]],[1/R0]*2,':k')
+pl.plot(tx,[1/R0]*2,':k')
+pl.plot(tx,[Imax/Tg]*2,':',color='grey')
 pl.yscale('log')
 pl.ylim(1e-3,1)
 ndxSIR = np.argmin(np.abs(resSIR['S'] - 1/R0))
